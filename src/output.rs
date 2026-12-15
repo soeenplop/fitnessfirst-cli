@@ -9,7 +9,10 @@ use comfy_table::{
 use console::style;
 use serde_json::{Value, json};
 
-use crate::models::{Club, GroupXClass, millis_to_local};
+use crate::{
+    models::{CheckIn, Club, GroupXClass, NewsItem, WorkoutExercise, millis_to_local},
+    ops::History,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
@@ -422,5 +425,155 @@ fn plural(n: usize, noun: &str) -> String {
         (1, _) => format!("1 {noun}"),
         (_, true) => format!("{n} {noun}es"),
         _ => format!("{n} {noun}s"),
+    }
+}
+
+// --------------------------------------------------------------------- activity
+
+fn range_line(range: &History) -> String {
+    format!(
+        "{} – {}",
+        range.start.format("%Y-%m-%d"),
+        range.end.format("%Y-%m-%d")
+    )
+}
+
+pub fn checkins(list: &[CheckIn], range: &History) {
+    if list.is_empty() {
+        hint(&format!("No check-ins between {}.", range_line(range)));
+        return;
+    }
+    let mut t = table(&["Date", "Time", "Club"]);
+    for c in list {
+        let (date, time) = c
+            .local()
+            .map(|d| {
+                (
+                    d.format("%a %Y-%m-%d").to_string(),
+                    d.format("%H:%M").to_string(),
+                )
+            })
+            .unwrap_or_else(|| (c.check_in_date.clone(), String::new()));
+        t.add_row(vec![
+            Cell::new(date),
+            Cell::new(time),
+            Cell::new(&c.club).add_attribute(Attribute::Bold),
+        ]);
+    }
+    println!("{t}");
+    let weeks = ((range.end - range.start).num_days() as f64 / 7.0).max(1.0);
+    hint(&format!(
+        "{} in {} (Ø {:.1} per week)",
+        plural(list.len(), "check-in"),
+        range_line(range),
+        list.len() as f64 / weeks
+    ));
+}
+
+pub fn news(list: &[NewsItem], all: bool) {
+    if list.is_empty() {
+        hint(if all {
+            "No news."
+        } else {
+            "No current news (use --all for expired ones)."
+        });
+        return;
+    }
+    for (i, n) in list.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        let when = match (n.start(), n.end()) {
+            (Some(s), Some(e)) => format!("{} – {}", s.format("%Y-%m-%d"), e.format("%Y-%m-%d")),
+            (Some(s), None) => format!("since {}", s.format("%Y-%m-%d")),
+            _ => String::new(),
+        };
+        println!(
+            "{}  {}",
+            style(n.title.trim()).bold().cyan(),
+            style(when).dim()
+        );
+        let text = n.text();
+        for line in text.lines() {
+            println!("{}", textwrap(line, 80));
+        }
+        if let Some(u) = n.url() {
+            println!("{}", style(u).underlined());
+        }
+    }
+    hint(&format!("\n{}", plural(list.len(), "news item")));
+}
+
+pub fn workouts(list: &[WorkoutExercise], range: &History, daily: bool) {
+    if list.is_empty() {
+        hint(&format!("No workouts between {}.", range_line(range)));
+        return;
+    }
+    let mut t = table(&[
+        "Date", "Time", "Activity", "Duration", "Distance", "kcal", "Source",
+    ]);
+    for e in list {
+        let (date, time) = e
+            .completed()
+            .map(|d| {
+                (
+                    d.format("%a %Y-%m-%d").to_string(),
+                    d.format("%H:%M").to_string(),
+                )
+            })
+            .unwrap_or_default();
+        let name = Cell::new(e.name());
+        let name = if e.is_daily_routine() {
+            name.fg(Color::DarkGrey)
+        } else {
+            name.add_attribute(Attribute::Bold)
+        };
+        t.add_row(vec![
+            Cell::new(date),
+            Cell::new(if e.is_daily_routine() {
+                String::new()
+            } else {
+                time
+            }),
+            name,
+            Cell::new(e.duration_secs().map(duration).unwrap_or_default())
+                .set_alignment(CellAlignment::Right),
+            Cell::new(
+                e.distance_km()
+                    .map(|d| format!("{d:.2} km"))
+                    .unwrap_or_default(),
+            )
+            .set_alignment(CellAlignment::Right),
+            Cell::new(e.calories().map(|c| c.to_string()).unwrap_or_default())
+                .set_alignment(CellAlignment::Right),
+            Cell::new(e.source().unwrap_or("")).fg(Color::DarkGrey),
+        ]);
+    }
+    println!("{t}");
+    let real: Vec<_> = list.iter().filter(|e| !e.is_daily_routine()).collect();
+    let secs: i64 = real.iter().filter_map(|e| e.duration_secs()).sum();
+    let km: f64 = real.iter().filter_map(|e| e.distance_km()).sum();
+    let mut summary = format!(
+        "{} in {} · {} total",
+        plural(real.len(), "workout"),
+        range_line(range),
+        duration(secs)
+    );
+    if km > 0.0 {
+        summary.push_str(&format!(" · {km:.1} km"));
+    }
+    if !daily {
+        summary.push_str(" (--daily adds daily activity summaries)");
+    }
+    hint(&summary);
+}
+
+/// `1:02:51` or `48:05`.
+fn duration(secs: i64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }

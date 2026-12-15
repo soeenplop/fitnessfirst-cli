@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    models::{Club, GroupXClass},
+    models::{CheckIn, CheckInHistory, Club, GroupXClass, NewsItem, Workout, WorkoutList},
     session::{Credentials, ENV_BASE_URL, ENV_CLUB, Session},
 };
 
@@ -313,6 +313,45 @@ impl Client {
             &format!("/np/company/{club_uuid}/class/{class_id}/waitlist/removeExerciser"),
             &form,
         )
+    }
+
+    // ---------------------------------------------------------------- activity
+
+    /// Check-ins between two local times (`YYYY-MM-DDTHH:MM:SS`, in the club's time zone).
+    /// The API returns them unsorted; the result is newest first.
+    pub fn checkins(&mut self, start: &str, end: &str) -> Result<Vec<CheckIn>> {
+        let uuid = self.require_uuid()?;
+        let resp: CheckInHistory = self.get(
+            &format!("/np/exercisers/{uuid}/check-ins/history"),
+            &[("startDate", start.to_owned()), ("endDate", end.to_owned())],
+        )?;
+        let mut list = resp.check_ins;
+        list.sort_by(|a, b| b.check_in_date.cmp(&a.check_in_date));
+        Ok(list)
+    }
+
+    /// News posted by the user's clubs.
+    pub fn club_news(&mut self) -> Result<Vec<NewsItem>> {
+        let mut list: Vec<NewsItem> = self.get("/np/exerciser/club-news", &[])?;
+        list.sort_by_key(|n| std::cmp::Reverse(n.start()));
+        Ok(list)
+    }
+
+    /// Workouts completed in `[after, before)` (UTC, RFC 3339 with `Z`), newest first.
+    /// Includes workouts synced from connected apps (e.g. Apple Health).
+    pub fn workouts(&mut self, after: &str, before: &str) -> Result<Vec<Workout>> {
+        let uuid = self.require_uuid()?;
+        let resp: WorkoutList = self.get(
+            &format!("/workouts/api/workouts/v2.3/exercisers/{uuid}/workouts"),
+            &[
+                ("completedAfter", after.to_owned()),
+                ("completedBefore", before.to_owned()),
+                ("languageCode", "en".to_owned()),
+            ],
+        )?;
+        let mut list = resp.workouts;
+        list.sort_by_key(|w| std::cmp::Reverse(w.sort_key()));
+        Ok(list)
     }
 
     fn require_uuid(&mut self) -> Result<String> {

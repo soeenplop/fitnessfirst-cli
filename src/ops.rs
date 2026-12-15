@@ -3,7 +3,10 @@
 use anyhow::{Result, anyhow, bail};
 use chrono::{Duration, Local, NaiveDate, TimeZone};
 
-use crate::{api::Client, models::GroupXClass};
+use crate::{
+    api::Client,
+    models::{GroupXClass, WorkoutExercise},
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct ClassQuery {
@@ -131,4 +134,69 @@ pub fn cancel(client: &mut Client, club: Option<&str>, class_id: &str) -> Result
             current.brief.name
         )
     }
+}
+
+/// Date window for history queries: from `since` (or `days` back from today) up to now.
+#[derive(Debug, Clone, Copy)]
+pub struct History {
+    pub start: chrono::DateTime<Local>,
+    pub end: chrono::DateTime<Local>,
+}
+
+impl History {
+    pub fn new(since: Option<&str>, days: Option<i64>) -> Result<Self> {
+        let end = Local::now();
+        let start = match since {
+            Some(s) => parse_from(Some(s))?,
+            None => {
+                let days = days.unwrap_or(30).max(1);
+                parse_from(Some(
+                    &(end.date_naive() - Duration::days(days - 1)).to_string(),
+                ))?
+            }
+        };
+        let start = Local
+            .timestamp_millis_opt(start)
+            .single()
+            .ok_or_else(|| anyhow!("invalid start date"))?;
+        if start > end {
+            bail!("start date lies in the future");
+        }
+        Ok(Self { start, end })
+    }
+
+    /// Club-local timestamps as the check-in endpoint expects them.
+    pub fn local_bounds(&self) -> (String, String) {
+        let f = "%Y-%m-%dT%H:%M:%S";
+        (
+            self.start.format(f).to_string(),
+            self.end
+                .date_naive()
+                .and_hms_opt(23, 59, 59)
+                .expect("valid")
+                .format(f)
+                .to_string(),
+        )
+    }
+
+    /// UTC timestamps as the workout endpoint expects them.
+    pub fn utc_bounds(&self) -> (String, String) {
+        let f = "%Y-%m-%dT%H:%M:%SZ";
+        let end = self.end + Duration::minutes(1);
+        (
+            self.start.with_timezone(&chrono::Utc).format(f).to_string(),
+            end.with_timezone(&chrono::Utc).format(f).to_string(),
+        )
+    }
+}
+
+/// Exercises of all workouts in the window, newest first; daily summaries only if asked.
+pub fn workouts(client: &mut Client, range: &History, daily: bool) -> Result<Vec<WorkoutExercise>> {
+    let (after, before) = range.utc_bounds();
+    Ok(client
+        .workouts(&after, &before)?
+        .into_iter()
+        .flat_map(|w| w.exercises)
+        .filter(|e| daily || !e.is_daily_routine())
+        .collect())
 }

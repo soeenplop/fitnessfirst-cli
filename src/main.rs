@@ -14,14 +14,14 @@ use serde_json::json;
 use crate::{
     api::Client,
     models::GroupXClass,
-    ops::{BookOutcome, ClassQuery},
+    ops::{BookOutcome, ClassQuery, History},
     output::Format,
     session::{Credentials, ENV_CLUB, ENV_PASSWORD, ENV_USER, Session},
 };
 
 const ENV_FORMAT: &str = "FITNESSFIRST_FORMAT";
 
-/// Fitness First (Germany) from the command line: clubs, classes, bookings.
+/// Fitness First (Germany) from the command line: clubs, classes, bookings, activity.
 #[derive(Parser)]
 #[command(name = "fitnessfirst", version, about)]
 struct Cli {
@@ -82,6 +82,33 @@ enum Command {
         /// Club uuid (see `clubs list`); defaults to $FITNESSFIRST_CLUB, then your home club
         #[arg(short, long)]
         club: Option<String>,
+    },
+    /// Your gym check-ins
+    Checkins {
+        /// Start date (YYYY-MM-DD); overrides --days
+        #[arg(long)]
+        since: Option<String>,
+        /// Number of days back from today
+        #[arg(short, long, default_value_t = 30)]
+        days: i64,
+    },
+    /// News from your clubs
+    News {
+        /// Include expired news
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Your workouts (including ones synced from connected apps)
+    Workouts {
+        /// Start date (YYYY-MM-DD); overrides --days
+        #[arg(long)]
+        since: Option<String>,
+        /// Number of days back from today
+        #[arg(short, long, default_value_t = 30)]
+        days: i64,
+        /// Include the daily activity summaries synced from health apps
+        #[arg(long)]
+        daily: bool,
     },
     /// Start the MCP server on stdio
     Mcp,
@@ -379,6 +406,39 @@ fn command(client: &mut Client, cmd: Command, format: Format) -> Result<()> {
                 output::hint("No upcoming bookings.");
             } else {
                 output::classes(&list);
+            }
+        }
+
+        Command::Checkins { since, days } => {
+            let range = History::new(since.as_deref(), Some(days))?;
+            let (start, end) = range.local_bounds();
+            let list = client.checkins(&start, &end)?;
+            if json {
+                output::print_json(&serde_json::to_value(&list)?);
+            } else {
+                output::checkins(&list, &range);
+            }
+        }
+        Command::News { all } => {
+            let now = chrono::Local::now();
+            let list: Vec<_> = client
+                .club_news()?
+                .into_iter()
+                .filter(|n| all || n.end().is_none_or(|e| e > now))
+                .collect();
+            if json {
+                output::print_json(&json!(list.iter().map(|n| n.summary()).collect::<Vec<_>>()));
+            } else {
+                output::news(&list, all);
+            }
+        }
+        Command::Workouts { since, days, daily } => {
+            let range = History::new(since.as_deref(), Some(days))?;
+            let list = ops::workouts(client, &range, daily)?;
+            if json {
+                output::print_json(&json!(list.iter().map(|e| e.summary()).collect::<Vec<_>>()));
+            } else {
+                output::workouts(&list, &range, daily);
             }
         }
 

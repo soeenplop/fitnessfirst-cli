@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     api::Client,
-    ops::{self, BookOutcome, ClassQuery},
+    ops::{self, BookOutcome, ClassQuery, History},
 };
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -109,6 +109,8 @@ fn wrap_structured(v: Value) -> Value {
 
 fn tools() -> Value {
     let club = json!({ "type": "string", "description": "Club uuid as returned by list_clubs. Defaults to $FITNESSFIRST_CLUB, then the user's home club." });
+    let since = json!({ "type": "string", "description": "Start date YYYY-MM-DD; overrides days" });
+    let days = json!({ "type": "integer", "minimum": 1, "description": "Number of days back from today (default 30)" });
     let class_id = json!({ "type": "string", "description": "Class id from list_classes, e.g. \"1247597710:3393817565\"" });
     json!([
         {
@@ -189,6 +191,37 @@ fn tools() -> Value {
                 "required": ["class_id"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true }
+        },
+        {
+            "name": "list_checkins",
+            "title": "Check-ins",
+            "description": "The user's gym check-ins (club visits), newest first.",
+            "inputSchema": { "type": "object", "properties": { "since": since, "days": days } },
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "club_news",
+            "title": "Club news",
+            "description": "News posted by the user's clubs (opening hours, closures, events).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "include_expired": { "type": "boolean", "description": "Also return expired news" } }
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "list_workouts",
+            "title": "Workouts",
+            "description": "The user's logged workouts, including ones synced from connected apps (e.g. Apple Health), newest first. Duration in seconds, distance in km.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": since,
+                    "days": days,
+                    "include_daily": { "type": "boolean", "description": "Include the daily activity summaries (\"Daily routine\") synced from health apps" }
+                }
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
         }
     ])
 }
@@ -291,6 +324,37 @@ fn call_tool(client: &mut Client, name: &str, args: &Value) -> Result<Value> {
             let id = str_arg(args, "class_id").ok_or_else(|| anyhow!("class_id is missing"))?;
             let c = ops::cancel(client, str_arg(args, "club"), id)?;
             Ok(json!({ "outcome": "cancelled", "class": c.summary(false) }))
+        }
+        "list_checkins" => {
+            let range = History::new(
+                str_arg(args, "since"),
+                args.get("days").and_then(Value::as_i64),
+            )?;
+            let (start, end) = range.local_bounds();
+            let list = client.checkins(&start, &end)?;
+            Ok(json!({ "count": list.len(), "checkIns": list }))
+        }
+        "club_news" => {
+            let all = bool_arg(args, "include_expired");
+            let now = chrono::Local::now();
+            let list: Vec<Value> = client
+                .club_news()?
+                .iter()
+                .filter(|n| all || n.end().is_none_or(|e| e > now))
+                .map(|n| n.summary())
+                .collect();
+            Ok(json!({ "count": list.len(), "news": list }))
+        }
+        "list_workouts" => {
+            let range = History::new(
+                str_arg(args, "since"),
+                args.get("days").and_then(Value::as_i64),
+            )?;
+            let list: Vec<Value> = ops::workouts(client, &range, bool_arg(args, "include_daily"))?
+                .iter()
+                .map(|e| e.summary())
+                .collect();
+            Ok(json!({ "count": list.len(), "workouts": list }))
         }
         other => Err(anyhow!("unknown tool: {other}")),
     }

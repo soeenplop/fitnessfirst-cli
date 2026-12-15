@@ -1,6 +1,6 @@
 # Fitness First CLI and MCP server
 
-Unofficial CLI and MCP server for Fitness First (Germany): clubs, class schedules, booking and cancelling.
+Unofficial CLI and MCP server for Fitness First (Germany): clubs, class schedules, booking and cancelling, check-ins, club news and workouts.
 
 ```sh
 cargo install --path .
@@ -13,6 +13,7 @@ fitnessfirst login                              # once; the password goes to the
 fitnessfirst clubs list -s berlin               # find your club's uuid
 fitnessfirst classes list -s hyrox -d 3         # upcoming Hyrox classes at your home club
 fitnessfirst book 1247597710:3393817565         # book by class id
+fitnessfirst workouts -d 7                      # last week's workouts
 ```
 
 ### Account
@@ -40,6 +41,14 @@ fitnessfirst book 1247597710:3393817565         # book by class id
 | `cancel <CLASS-ID> [-c CLUB]` | Cancel a booking or leave the waitlist |
 | `bookings [-c CLUB]` | Your upcoming bookings |
 
+### Activity & news
+
+| Command | Description |
+|---|---|
+| `checkins [--since DATE] [-d DAYS]` | Your club check-ins, with visits per week |
+| `workouts [--since DATE] [-d DAYS] [--daily]` | Logged workouts incl. connected apps (Apple Health etc.) |
+| `news [-a]` | Current news from your clubs |
+
 ### Options
 
 | Option | Description |
@@ -47,8 +56,10 @@ fitnessfirst book 1247597710:3393817565         # book by class id
 | `-c, --club <UUID>` | Club from `clubs list`; defaults to `FITNESSFIRST_CLUB`, then your home club |
 | `-s, --search <TEXT>` | Filter by name/address (clubs) or class name, instructor, category (classes) |
 | `-f, --from <DATE>` | Start date: `today` (default), `tomorrow` or `YYYY-MM-DD` |
-| `-d, --days <N>` | Number of days to show (default 7) |
-| `-a, --available` | Only classes that can still be booked |
+| `-d, --days <N>` | Number of days to show: ahead for classes (default 7), back for activity (default 30) |
+| `--since <DATE>` | Activity start date `YYYY-MM-DD`; overrides `--days` |
+| `--daily` | Include the daily activity summaries synced from health apps |
+| `-a, --available` / `-a, --all` | Only classes that can still be booked / include expired news |
 | `--spot <N>` | Spot number for classes with spot selection |
 | `-w, --waitlist-if-full` | Join the waitlist if the class is full |
 | `-u, --user <EMAIL>` | Login e-mail |
@@ -76,7 +87,7 @@ The app is built on EGYM's Netpulse platform, so other EGYM-branded gym apps mig
 claude mcp add fitnessfirst -- fitnessfirst mcp
 ```
 
-Tools: `whoami`, `list_clubs`, `list_classes`, `get_class`, `my_bookings`, `book_class`, `cancel_class`. Run `fitnessfirst login` first.
+Tools: `whoami`, `list_clubs`, `list_classes`, `get_class`, `my_bookings`, `book_class`, `cancel_class`, `list_checkins`, `club_news`, `list_workouts`. Run `fitnessfirst login` first.
 
 ---
 
