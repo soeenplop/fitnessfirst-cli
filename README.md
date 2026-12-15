@@ -1,5 +1,83 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# Fitness First CLI and MCP server
 
-# fitnessfirst-cli
+Unofficial CLI and MCP server for Fitness First (Germany): clubs, class schedules, booking and cancelling.
 
-Created in [T3 Code](https://t3.codes).
+```sh
+cargo install --path .
+```
+
+## Usage
+
+```sh
+fitnessfirst login                              # once; the password goes to the OS keychain
+fitnessfirst clubs list -s berlin               # find your club's uuid
+fitnessfirst classes list -s hyrox -d 3         # upcoming Hyrox classes at your home club
+fitnessfirst book 1247597710:3393817565         # book by class id
+```
+
+### Account
+
+| Command | Description |
+|---|---|
+| `login [-u EMAIL] [--no-store]` | Log in; prompts for the password and stores it in the OS keychain |
+| `logout` | Log out and remove the stored password |
+| `whoami` | Show your account, home club and active club |
+
+### Clubs
+
+| Command | Description |
+|---|---|
+| `clubs list [-s TEXT]` | All clubs with address, current utilization and uuid |
+| `clubs show [CLUB-UUID]` | Address, contact and opening hours; without uuid the default club |
+
+### Classes & bookings
+
+| Command | Description |
+|---|---|
+| `classes list [-c CLUB] [-f DATE] [-d DAYS] [-s TEXT] [-a]` | Class schedule, grouped by day |
+| `classes show <CLASS-ID> [-c CLUB]` | Details, booking and cancellation windows |
+| `book <CLASS-ID> [-c CLUB] [--spot N] [-w]` | Book a class |
+| `cancel <CLASS-ID> [-c CLUB]` | Cancel a booking or leave the waitlist |
+| `bookings [-c CLUB]` | Your upcoming bookings |
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-c, --club <UUID>` | Club from `clubs list`; defaults to `FITNESSFIRST_CLUB`, then your home club |
+| `-s, --search <TEXT>` | Filter by name/address (clubs) or class name, instructor, category (classes) |
+| `-f, --from <DATE>` | Start date: `today` (default), `tomorrow` or `YYYY-MM-DD` |
+| `-d, --days <N>` | Number of days to show (default 7) |
+| `-a, --available` | Only classes that can still be booked |
+| `--spot <N>` | Spot number for classes with spot selection |
+| `-w, --waitlist-if-full` | Join the waitlist if the class is full |
+| `-u, --user <EMAIL>` | Login e-mail |
+| `--no-store` | Don't store the password in the keychain |
+| `--format <FORMAT>` | `human-readable` (default) or `json`, for every command |
+
+Class ids (e.g. `1247597710:3393817565`) are shown in the last column of `classes list`.
+
+## Configuration
+
+Environment variables (also read from `.env`):
+
+| Variable | Purpose |
+|---|---|
+| `FITNESSFIRST_USER`, `FITNESSFIRST_PASSWORD` | Credentials for non-interactive login and automatic re-login |
+| `FITNESSFIRST_CLUB` | Default club uuid |
+| `FITNESSFIRST_FORMAT` | `human-readable` (default) or `json` |
+| `FITNESSFIRST_BASE_URL` | Backend, default `https://fitnessfirst.netpulse.com` |
+
+The app is built on EGYM's Netpulse platform, so other EGYM-branded gym apps might work by changing `FITNESSFIRST_BASE_URL`. This is untested.
+
+## MCP server
+
+```sh
+claude mcp add fitnessfirst -- fitnessfirst mcp
+```
+
+Tools: `whoami`, `list_clubs`, `list_classes`, `get_class`, `my_bookings`, `book_class`, `cancel_class`. Run `fitnessfirst login` first.
+
+---
+
+Not affiliated with Fitness First or EGYM.
