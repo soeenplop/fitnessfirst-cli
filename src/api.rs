@@ -137,13 +137,17 @@ impl Client {
         self.session.save()
     }
 
-    /// Sends a request; on 401 logs in again (if credentials are available) and retries once.
+    /// Sends a request; on 401/403 logs in again (if credentials are available) and retries
+    /// once. Some endpoints (e.g. club news) answer an expired session with 403 instead of 401.
     fn send(&mut self, build: impl Fn(&mut Self) -> RequestBuilder) -> Result<Response> {
         if self.session.cookie.is_none() {
             self.relogin()?;
         }
         let resp = build(self).send()?;
-        if resp.status() != StatusCode::UNAUTHORIZED {
+        if !matches!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
             return Ok(resp);
         }
         self.relogin()?;
