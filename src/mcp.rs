@@ -212,13 +212,26 @@ fn tools() -> Value {
         {
             "name": "list_workouts",
             "title": "Workouts",
-            "description": "The user's logged workouts, including ones synced from connected apps (e.g. Apple Health), newest first. Duration in seconds, distance in km.",
+            "description": "The user's logged workouts (synced from connected apps like Apple Health, EGYM machine circuits, manually logged strength training), newest first. Duration in seconds, distance in km. Use get_workout for exercises and sets.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "since": since,
                     "days": days,
                     "include_daily": { "type": "boolean", "description": "Include the daily activity summaries (\"Daily routine\") synced from health apps" }
+                }
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "get_workout",
+            "title": "Workout details",
+            "description": "Details of one workout: start/end, duration, distance, calories and each exercise with pace, speed or sets (reps × weight). Without code: the latest workout.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Workout code from list_workouts (a unique prefix is enough)" },
+                    "since": { "type": "string", "description": "Search from this date YYYY-MM-DD; default: the last 365 days" }
                 }
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": true }
@@ -355,6 +368,9 @@ fn call_tool(client: &mut Client, name: &str, args: &Value) -> Result<Value> {
                 .map(|e| e.summary())
                 .collect();
             Ok(json!({ "count": list.len(), "workouts": list }))
+        }
+        "get_workout" => {
+            Ok(ops::find_workout(client, str_arg(args, "code"), str_arg(args, "since"))?.details())
         }
         other => Err(anyhow!("unknown tool: {other}")),
     }

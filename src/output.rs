@@ -10,7 +10,10 @@ use console::style;
 use serde_json::{Value, json};
 
 use crate::{
-    models::{CheckIn, Club, GroupXClass, NewsItem, WorkoutExercise, millis_to_local},
+    models::{
+        CheckIn, Club, ExerciseSet, GroupXClass, NewsItem, Workout, WorkoutExercise,
+        millis_to_local,
+    },
     ops::History,
 };
 
@@ -504,55 +507,57 @@ pub fn news(list: &[NewsItem], all: bool) {
     hint(&format!("\n{}", plural(list.len(), "news item")));
 }
 
-pub fn workouts(list: &[WorkoutExercise], range: &History, daily: bool) {
+pub fn workouts(list: &[Workout], range: &History, daily: bool) {
     if list.is_empty() {
         hint(&format!("No workouts between {}.", range_line(range)));
         return;
     }
     let mut t = table(&[
-        "Date", "Time", "Activity", "Duration", "Distance", "kcal", "Source",
+        "Date", "Time", "Workout", "Duration", "Distance", "kcal", "Source", "ID",
     ]);
-    for e in list {
-        let (date, time) = e
+    for w in list {
+        let (date, time) = w
             .completed()
             .map(|d| {
+                let start = w.started().unwrap_or(d);
                 (
                     d.format("%a %Y-%m-%d").to_string(),
-                    d.format("%H:%M").to_string(),
+                    start.format("%H:%M").to_string(),
                 )
             })
             .unwrap_or_default();
-        let name = Cell::new(e.name());
-        let name = if e.is_daily_routine() {
+        let name = Cell::new(w.name());
+        let name = if w.is_daily_routine() {
             name.fg(Color::DarkGrey)
         } else {
             name.add_attribute(Attribute::Bold)
         };
         t.add_row(vec![
             Cell::new(date),
-            Cell::new(if e.is_daily_routine() {
+            Cell::new(if w.is_daily_routine() {
                 String::new()
             } else {
                 time
             }),
             name,
-            Cell::new(e.duration_secs().map(duration).unwrap_or_default())
+            Cell::new(w.duration_secs().map(duration).unwrap_or_default())
                 .set_alignment(CellAlignment::Right),
             Cell::new(
-                e.distance_km()
+                w.distance_km()
                     .map(|d| format!("{d:.2} km"))
                     .unwrap_or_default(),
             )
             .set_alignment(CellAlignment::Right),
-            Cell::new(e.calories().map(|c| c.to_string()).unwrap_or_default())
+            Cell::new(w.calories().map(|c| c.to_string()).unwrap_or_default())
                 .set_alignment(CellAlignment::Right),
-            Cell::new(e.source().unwrap_or("")).fg(Color::DarkGrey),
+            Cell::new(w.source().unwrap_or("")).fg(Color::DarkGrey),
+            Cell::new(w.short_id()).fg(Color::DarkGrey),
         ]);
     }
     println!("{t}");
-    let real: Vec<_> = list.iter().filter(|e| !e.is_daily_routine()).collect();
-    let secs: i64 = real.iter().filter_map(|e| e.duration_secs()).sum();
-    let km: f64 = real.iter().filter_map(|e| e.distance_km()).sum();
+    let real: Vec<_> = list.iter().filter(|w| !w.is_daily_routine()).collect();
+    let secs: i64 = real.iter().filter_map(|w| w.duration_secs()).sum();
+    let km: f64 = real.iter().filter_map(|w| w.distance_km()).sum();
     let mut summary = format!(
         "{} in {} · {} total",
         plural(real.len(), "workout"),
@@ -566,6 +571,119 @@ pub fn workouts(list: &[WorkoutExercise], range: &History, daily: bool) {
         summary.push_str(" (--daily adds daily activity summaries)");
     }
     hint(&summary);
+    hint("Details: fitnessfirst workouts show <ID>");
+}
+
+pub fn workout(w: &Workout) {
+    println!("{}", style(w.name()).bold().underlined());
+    if let Some(end) = w.completed() {
+        let when = match w.started() {
+            Some(start) => format!(
+                "{} – {}",
+                start.format("%A, %Y-%m-%d %H:%M"),
+                end.format("%H:%M")
+            ),
+            None => end.format("%A, %Y-%m-%d %H:%M").to_string(),
+        };
+        println!("{}{when}", label("When"));
+    }
+    if let Some(d) = w.duration_secs() {
+        println!("{}{}", label("Duration"), duration(d));
+    }
+    if let Some(km) = w.distance_km() {
+        println!("{}{km:.2} km", label("Distance"));
+    }
+    if let Some(c) = w.calories() {
+        println!("{}{c} kcal", label("Calories"));
+    }
+    if let Some(s) = w.source() {
+        println!("{}{s}", label("Source"));
+    }
+    println!("{}{}", label("ID"), style(&w.code).dim());
+
+    let mut exercises: Vec<_> = w.exercises.iter().collect();
+    exercises.sort_by_key(|e| e.completed_at);
+    if let [e] = exercises.as_slice() {
+        // Single exercise (typical for synced cardio): its metrics and description inline.
+        exercise_metrics(e);
+        if let Some(d) = e.description() {
+            println!();
+            for line in d.lines().map(str::trim) {
+                println!("{}", textwrap(line, 80));
+            }
+        }
+        return;
+    }
+    println!();
+    // Only columns that have data for at least one exercise.
+    let has_sets = exercises.iter().any(|e| !e.sets().is_empty());
+    let has_duration = exercises.iter().any(|e| e.duration_secs().is_some());
+    let mut headers = vec!["#", "Exercise"];
+    headers.extend(has_sets.then_some("Sets"));
+    headers.extend(has_duration.then_some("Duration"));
+    headers.push("kcal");
+    let mut t = table(&headers);
+    for (i, e) in exercises.iter().enumerate() {
+        let mut row = vec![
+            Cell::new(i + 1).fg(Color::DarkGrey),
+            Cell::new(e.name()).add_attribute(Attribute::Bold),
+        ];
+        if has_sets {
+            row.push(Cell::new(sets_line(&e.sets())));
+        }
+        if has_duration {
+            row.push(
+                Cell::new(e.duration_secs().map(duration).unwrap_or_default())
+                    .set_alignment(CellAlignment::Right),
+            );
+        }
+        row.push(
+            Cell::new(e.calories().map(|c| c.to_string()).unwrap_or_default())
+                .set_alignment(CellAlignment::Right),
+        );
+        t.add_row(row);
+    }
+    println!("{t}");
+}
+
+fn exercise_metrics(e: &WorkoutExercise) {
+    if let Some(c) = e.category() {
+        println!("{}{c}", label("Category"));
+    }
+    if let Some((secs, unit)) = e.pace() {
+        println!("{}{}{unit}", label("Pace"), duration(secs));
+    }
+    if let Some(s) = e.avg_speed_kmh() {
+        println!("{}{s:.1} km/h", label("Avg. speed"));
+    }
+    if let Some(p) = e.activity_points() {
+        println!("{}{p}", label("Activity pts"));
+    }
+    let sets = e.sets();
+    if !sets.is_empty() {
+        println!("{}{}", label("Sets"), sets_line(&sets));
+    }
+}
+
+/// `10 × 70.5 kg, 8 × 75 kg` – reps × weight, or durations.
+fn sets_line(sets: &[ExerciseSet]) -> String {
+    sets.iter()
+        .map(|s| {
+            let weight = s
+                .weight_kg
+                .filter(|w| *w > 0.0)
+                .map(|w| format!(" × {} kg", (w * 10.0).round() / 10.0));
+            match (s.reps, s.duration_sec) {
+                (Some(r), _) => format!("{r}{}", weight.unwrap_or_default()),
+                (None, Some(d)) => format!("{}{}", duration(d), weight.unwrap_or_default()),
+                (None, None) => weight
+                    .map(|w| w.trim_start_matches(" × ").to_owned())
+                    .unwrap_or_default(),
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `1:02:51` or `48:05`.

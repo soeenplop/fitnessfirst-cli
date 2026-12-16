@@ -334,6 +334,22 @@ fn lenient_millis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>,
     })
 }
 
+/// Text fields of the workout API are sometimes objects (e.g. localized `{label: …}`)
+/// instead of strings; take the first text found instead of failing the whole response.
+fn lenient_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    fn text(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Object(m) => ["label", "text", "value", "name", "en"]
+                .iter()
+                .find_map(|k| m.get(*k).and_then(text)),
+            _ => None,
+        }
+    }
+    Ok(text(&Value::deserialize(d)?))
+}
+
 fn strip_html(html: &str) -> String {
     let html = html
         .replace("</div><div>", "</div>\n<div>")
@@ -374,12 +390,15 @@ pub struct WorkoutList {
     pub workouts: Vec<Workout>,
 }
 
-/// A logged workout. The API groups exercises into workouts; in practice each workout has one.
+/// A logged workout: one or more exercises, e.g. a run synced from a watch or a circuit
+/// on EGYM machines.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Workout {
     pub code: String,
     pub completed_at: Option<DateTime<chrono::Utc>>,
+    /// Name of the training plan the workout belongs to, if any.
+    #[serde(deserialize_with = "lenient_string")]
     pub workout_plan_label: Option<String>,
     pub exercises: Vec<WorkoutExercise>,
 }
@@ -388,60 +407,89 @@ pub struct Workout {
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkoutExercise {
     pub code: String,
+    #[serde(deserialize_with = "lenient_string")]
     pub name: Option<String>,
     pub completed_at: Option<DateTime<chrono::Utc>>,
     pub source: Option<Label>,
     pub exercise: Option<ExerciseInfo>,
-    /// Measurements such as `duration` (sec), `distance` (km), `calories` (kcal).
-    pub attributes: BTreeMap<String, Measurement>,
+    /// Measurements such as `duration` (sec), `distance` (km), `calories` (kcal), or a list
+    /// of sets for strength exercises.
+    pub attributes: BTreeMap<String, Attribute>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Label {
+    #[serde(deserialize_with = "lenient_string")]
     pub code: Option<String>,
+    #[serde(deserialize_with = "lenient_string")]
     pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ExerciseInfo {
+    #[serde(deserialize_with = "lenient_string")]
     pub label: Option<String>,
+    #[serde(deserialize_with = "lenient_string")]
+    pub description: Option<String>,
     pub category: Option<Label>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Attribute {
+    Sets(Vec<BTreeMap<String, Measurement>>),
+    Single(Measurement),
+    /// Anything else; kept so unknown shapes don't fail the whole response.
+    #[allow(dead_code)]
+    Other(Value),
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Measurement {
+    #[serde(deserialize_with = "lenient_string")]
     pub unit: Option<String>,
     /// Number or numeric string, depending on the source.
     pub value: Value,
 }
 
-/// Name of the daily activity summary synced from health apps (not a real workout).
-pub const DAILY_ROUTINE: &str = "Daily routine";
-
-impl Workout {
-    pub fn sort_key(&self) -> Option<DateTime<chrono::Utc>> {
-        self.completed_at
+impl Measurement {
+    fn number(&self) -> Option<f64> {
+        self.value
+            .as_f64()
+            .or_else(|| self.value.as_str().and_then(|s| s.trim().parse().ok()))
+            .filter(|n| n.is_finite())
     }
 }
+
+/// One set of a strength exercise.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExerciseSet {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reps: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_kg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<i64>,
+}
+
+/// Name of the daily activity summary synced from health apps (not a real workout).
+pub const DAILY_ROUTINE: &str = "Daily routine";
 
 impl WorkoutExercise {
     pub fn name(&self) -> &str {
         self.name
             .as_deref()
             .or_else(|| self.exercise.as_ref().and_then(|e| e.label.as_deref()))
-            .unwrap_or("Workout")
+            .unwrap_or("Exercise")
             .trim()
     }
 
     pub fn is_daily_routine(&self) -> bool {
         self.name() == DAILY_ROUTINE
-    }
-
-    pub fn completed(&self) -> Option<DateTime<Local>> {
-        self.completed_at.map(|d| d.with_timezone(&Local))
     }
 
     pub fn category(&self) -> Option<&str> {
@@ -452,11 +500,20 @@ impl WorkoutExercise {
         self.source.as_ref()?.label.as_deref()
     }
 
+    pub fn description(&self) -> Option<&str> {
+        self.exercise
+            .as_ref()?
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+    }
+
     pub fn metric(&self, key: &str) -> Option<f64> {
-        let v = &self.attributes.get(key)?.value;
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .filter(|n| n.is_finite())
+        match self.attributes.get(key)? {
+            Attribute::Single(m) => m.number(),
+            _ => None,
+        }
     }
 
     /// Duration in seconds (0 means unknown, e.g. for daily summaries).
@@ -472,17 +529,186 @@ impl WorkoutExercise {
         self.metric("calories").map(|c| c as i64)
     }
 
+    pub fn activity_points(&self) -> Option<i64> {
+        self.metric("activity_points").map(|c| c as i64)
+    }
+
+    /// Average speed in km/h (the API reports it in mph).
+    pub fn avg_speed_kmh(&self) -> Option<f64> {
+        let Attribute::Single(m) = self.attributes.get("average_speed")? else {
+            return None;
+        };
+        let speed = m.number().filter(|s| *s > 0.0)?;
+        Some(match m.unit.as_deref() {
+            Some("mi_per_h") => speed * 1.609_344,
+            _ => speed,
+        })
+    }
+
+    /// Pace in seconds per km (per 100 m for swimming), with its unit.
+    pub fn pace(&self) -> Option<(i64, &'static str)> {
+        if self.is_daily_routine() {
+            return None;
+        }
+        let secs = self.duration_secs()? as f64;
+        let km = self.distance_km()?;
+        Some(if self.name().to_lowercase().contains("swim") {
+            ((secs / km / 10.0).round() as i64, "/100 m")
+        } else {
+            ((secs / km).round() as i64, "/km")
+        })
+    }
+
+    /// Sets of a strength exercise (empty for cardio).
+    pub fn sets(&self) -> Vec<ExerciseSet> {
+        let num =
+            |set: &BTreeMap<String, Measurement>, k: &str| set.get(k).and_then(Measurement::number);
+        self.attributes
+            .values()
+            .filter_map(|a| match a {
+                Attribute::Sets(sets) => Some(sets),
+                _ => None,
+            })
+            .flatten()
+            .map(|set| ExerciseSet {
+                reps: num(set, "reps").map(|r| r as i64),
+                weight_kg: num(set, "weight"),
+                duration_sec: num(set, "duration").map(|d| d as i64),
+            })
+            .collect()
+    }
+
+    pub fn details(&self) -> Value {
+        let round2 = |x: f64| (x * 100.0).round() / 100.0;
+        json!({
+            "name": self.name(),
+            "category": self.category(),
+            "source": self.source(),
+            "durationSec": self.duration_secs(),
+            "distanceKm": self.distance_km().map(round2),
+            "pace": self.pace().map(|(s, unit)| format!("{}:{:02} {unit}", s / 60, s % 60)),
+            "avgSpeedKmh": self.avg_speed_kmh().map(round2),
+            "calories": self.calories(),
+            "activityPoints": self.activity_points(),
+            "sets": self.sets(),
+            "description": self.description(),
+        })
+    }
+}
+
+impl Workout {
+    /// Start time (as shown in lists), falling back to the completion time.
+    pub fn sort_key(&self) -> Option<DateTime<Local>> {
+        self.started().or_else(|| self.completed())
+    }
+
+    /// Short id shown in tables; `workouts show` accepts any unique prefix of the code.
+    pub fn short_id(&self) -> &str {
+        self.code.get(..8).unwrap_or(&self.code)
+    }
+
+    pub fn is_daily_routine(&self) -> bool {
+        !self.exercises.is_empty() && self.exercises.iter().all(|e| e.is_daily_routine())
+    }
+
+    pub fn plan(&self) -> Option<&str> {
+        self.workout_plan_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    }
+
+    /// Plan name, else the single exercise's name, else category and exercise count.
+    pub fn name(&self) -> String {
+        match (self.plan(), self.exercises.as_slice()) {
+            (Some(p), _) => p.to_owned(),
+            (None, [e]) => e.name().to_owned(),
+            (None, list) => {
+                let first = list.first().and_then(WorkoutExercise::category);
+                match first.filter(|c| list.iter().all(|e| e.category() == Some(c))) {
+                    Some(c) => format!("{c} · {} exercises", list.len()),
+                    None => format!("{} exercises", list.len()),
+                }
+            }
+        }
+    }
+
+    pub fn completed(&self) -> Option<DateTime<Local>> {
+        self.completed_at.map(|d| d.with_timezone(&Local))
+    }
+
+    /// Start time: earliest exercise start (completion minus duration). `None` if that is
+    /// less than a minute before completion, e.g. for manually entered workouts.
+    pub fn started(&self) -> Option<DateTime<Local>> {
+        self.exercises
+            .iter()
+            .filter_map(|e| {
+                let done = e.completed_at?.with_timezone(&Local);
+                Some(done - chrono::Duration::seconds(e.duration_secs().unwrap_or(0)))
+            })
+            .min()
+            .filter(|s| {
+                self.completed()
+                    .is_some_and(|c| (c - *s).num_seconds() >= 60)
+            })
+    }
+
+    /// Sum over all exercises, `None` if no exercise has the value.
+    fn sum<T: std::iter::Sum<T>>(&self, f: impl Fn(&WorkoutExercise) -> Option<T>) -> Option<T> {
+        let values: Vec<T> = self.exercises.iter().filter_map(f).collect();
+        (!values.is_empty()).then(|| values.into_iter().sum())
+    }
+
+    /// Total duration; for workouts without durations (machine circuits) the time span.
+    pub fn duration_secs(&self) -> Option<i64> {
+        self.sum(WorkoutExercise::duration_secs).or_else(|| {
+            Some((self.completed()? - self.started()?).num_seconds()).filter(|s| *s > 0)
+        })
+    }
+
+    pub fn distance_km(&self) -> Option<f64> {
+        self.sum(WorkoutExercise::distance_km)
+    }
+
+    pub fn calories(&self) -> Option<i64> {
+        self.sum(WorkoutExercise::calories)
+    }
+
+    /// Source shared by all exercises, else "mixed".
+    pub fn source(&self) -> Option<&str> {
+        let first = self.exercises.first()?.source();
+        if self.exercises.iter().all(|e| e.source() == first) {
+            first
+        } else {
+            Some("mixed")
+        }
+    }
+
     pub fn summary(&self) -> Value {
         json!({
             "code": self.code,
             "completedAt": self.completed().map(|d| d.to_rfc3339()),
             "name": self.name(),
-            "category": self.category(),
+            "exerciseCount": self.exercises.len(),
             "source": self.source(),
             "durationSec": self.duration_secs(),
             "distanceKm": self.distance_km().map(|d| (d * 100.0).round() / 100.0),
             "calories": self.calories(),
-            "activityPoints": self.metric("activity_points").map(|p| p as i64),
         })
+    }
+
+    pub fn details(&self) -> Value {
+        let mut v = self.summary();
+        v["startedAt"] = self.started().map(|d| d.to_rfc3339()).into();
+        v["plan"] = self.plan().into();
+        // Exercises in the order they were done.
+        let mut exercises: Vec<_> = self.exercises.iter().collect();
+        exercises.sort_by_key(|e| e.completed_at);
+        v["exercises"] = exercises
+            .iter()
+            .map(|e| e.details())
+            .collect::<Vec<_>>()
+            .into();
+        v
     }
 }

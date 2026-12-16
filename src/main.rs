@@ -99,7 +99,10 @@ enum Command {
         all: bool,
     },
     /// Your workouts (including ones synced from connected apps)
+    #[command(args_conflicts_with_subcommands = true)]
     Workouts {
+        #[command(subcommand)]
+        show: Option<WorkoutsCmd>,
         /// Start date (YYYY-MM-DD); overrides --days
         #[arg(long)]
         since: Option<String>,
@@ -126,6 +129,18 @@ enum ClubsCmd {
     Show {
         /// Club uuid (see `clubs list`); defaults to $FITNESSFIRST_CLUB, then your home club
         club: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkoutsCmd {
+    /// Show workout details (default: your latest workout)
+    Show {
+        /// Workout id or a unique prefix of it (from `workouts`)
+        id: Option<String>,
+        /// Search from this date (YYYY-MM-DD); default: the last 365 days
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -432,7 +447,23 @@ fn command(client: &mut Client, cmd: Command, format: Format) -> Result<()> {
                 output::news(&list, all);
             }
         }
-        Command::Workouts { since, days, daily } => {
+        Command::Workouts {
+            show: Some(WorkoutsCmd::Show { id, since }),
+            ..
+        } => {
+            let w = ops::find_workout(client, id.as_deref(), since.as_deref())?;
+            if json {
+                output::print_json(&w.details());
+            } else {
+                output::workout(&w);
+            }
+        }
+        Command::Workouts {
+            show: None,
+            since,
+            days,
+            daily,
+        } => {
             let range = History::new(since.as_deref(), Some(days))?;
             let list = ops::workouts(client, &range, daily)?;
             if json {

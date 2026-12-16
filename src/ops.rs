@@ -5,7 +5,7 @@ use chrono::{Duration, Local, NaiveDate, TimeZone};
 
 use crate::{
     api::Client,
-    models::{GroupXClass, WorkoutExercise},
+    models::{GroupXClass, Workout},
 };
 
 #[derive(Debug, Default, Clone)]
@@ -190,13 +190,43 @@ impl History {
     }
 }
 
-/// Exercises of all workouts in the window, newest first; daily summaries only if asked.
-pub fn workouts(client: &mut Client, range: &History, daily: bool) -> Result<Vec<WorkoutExercise>> {
+/// Workouts in the window, newest first; daily activity summaries only if asked.
+pub fn workouts(client: &mut Client, range: &History, daily: bool) -> Result<Vec<Workout>> {
     let (after, before) = range.utc_bounds();
     Ok(client
         .workouts(&after, &before)?
         .into_iter()
-        .flat_map(|w| w.exercises)
-        .filter(|e| daily || !e.is_daily_routine())
+        .filter(|w| daily || !w.is_daily_routine())
         .collect())
+}
+
+/// Days searched by `find_workout` unless a start date is given.
+pub const WORKOUT_LOOKBACK_DAYS: i64 = 365;
+
+/// A single workout by id (or unique id prefix); without an id the latest real workout.
+/// There is no single-workout endpoint, so this searches the history.
+pub fn find_workout(client: &mut Client, id: Option<&str>, since: Option<&str>) -> Result<Workout> {
+    let range = History::new(since, Some(WORKOUT_LOOKBACK_DAYS))?;
+    let window = match since {
+        Some(s) => format!("since {s}"),
+        None => format!("in the last {WORKOUT_LOOKBACK_DAYS} days"),
+    };
+    let Some(id) = id
+        .map(|c| c.trim().to_lowercase())
+        .filter(|c| !c.is_empty())
+    else {
+        return workouts(client, &range, false)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("no workouts {window}"));
+    };
+    let mut matches: Vec<_> = workouts(client, &range, true)?
+        .into_iter()
+        .filter(|w| w.code.to_lowercase().starts_with(&id))
+        .collect();
+    match matches.len() {
+        0 => bail!("no workout \"{id}\" {window} – try --since for older ones"),
+        1 => Ok(matches.remove(0)),
+        n => bail!("\"{id}\" matches {n} workouts – use more characters of the id"),
+    }
 }

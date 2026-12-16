@@ -46,7 +46,8 @@ fitnessfirst workouts -d 7                      # last week's workouts
 | Command | Description |
 |---|---|
 | `checkins [--since DATE] [-d DAYS]` | Your club check-ins, with visits per week |
-| `workouts [--since DATE] [-d DAYS] [--daily]` | Logged workouts incl. connected apps (Apple Health etc.) |
+| `workouts [--since DATE] [-d DAYS] [--daily]` | Logged workouts: connected apps (Apple Health etc.), EGYM machines, manual entries |
+| `workouts show [ID] [--since DATE]` | Workout details: pace, speed, exercises with sets; without id the latest |
 | `news [-a]` | Current news from your clubs |
 
 ### Options
@@ -87,7 +88,7 @@ The app is built on EGYM's Netpulse platform, so other EGYM-branded gym apps mig
 claude mcp add fitnessfirst -- fitnessfirst mcp
 ```
 
-Tools: `whoami`, `list_clubs`, `list_classes`, `get_class`, `my_bookings`, `book_class`, `cancel_class`, `list_checkins`, `club_news`, `list_workouts`. Run `fitnessfirst login` first.
+Tools: `whoami`, `list_clubs`, `list_classes`, `get_class`, `my_bookings`, `book_class`, `cancel_class`, `list_checkins`, `club_news`, `list_workouts`, `get_workout`. Run `fitnessfirst login` first.
 
 ---
 
